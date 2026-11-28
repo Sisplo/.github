@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   cerca:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       # O ALVO: a árvore do repositório chamador — em PR, o merge ref. Sem credencial
       # persistida: a cerca só lê.
