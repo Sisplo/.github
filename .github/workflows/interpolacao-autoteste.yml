@@ -1,4 +1,4 @@
-name: autoteste da cerca de interpolação
+name: autoteste das cercas
 
 # Exercita a versão DA PR do script, porque o gate imposto usa a da `main` por desenho: sem este
 # workflow, mudança na cerca entraria sem ninguém exercitá-la. Se uma PR neutralizar o script E o
@@ -26,3 +26,7 @@ jobs:
         run: python3 -c "import yaml" || pip install --quiet "pyyaml==6.0.3"
       - name: autoteste da cerca desta PR (SEG-CD-02)
         run: python3 .github/scripts/checa-interpolacao-em-run.py --autoteste
+      - name: autoteste da cerca do runner próprio desta PR
+        run: python3 .github/scripts/checa-runner-proprio.py --autoteste
+      - name: a cerca do runner próprio desta PR contra os workflows desta PR
+        run: python3 .github/scripts/checa-runner-proprio.py .github/workflows
