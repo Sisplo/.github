@@ -30,3 +30,10 @@ jobs:
         run: python3 .github/scripts/checa-runner-proprio.py --autoteste
       - name: a cerca do runner próprio desta PR contra os workflows desta PR
         run: python3 .github/scripts/checa-runner-proprio.py .github/workflows
+      # Os dois scripts da revisão pela API (ADR 1776 do sisplo-erp): o `review-existe.yml` e o
+      # `revisao-api.yml` os baixam da `main`, então a PR que os altera só é exercitada aqui. Sem
+      # rede e sem segredo: respostas e logs de exemplo embutidos.
+      - name: autoteste do classificador da revisão
+        run: bash .github/scripts/revisao-existe.sh --autoteste
+      - name: autoteste do verificador do turno da revisão
+        run: bash .github/scripts/revisao-confere.sh --autoteste

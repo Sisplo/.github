@@ -1,0 +1,201 @@
+name: revisão pela API da OpenAI (reusable)
+
+# ------------------------------------------------------------------
+# A REVISÃO AUTOMÁTICA de PR da organização: o Codex CLI pelo `openai/codex-action`, pago pela
+# chave da API da OpenAI. Substitui o app do Codex (bot `chatgpt-codex-connector`), que dependia
+# de assinatura: decisão do dono de 10/12/2026, para todos os repositórios (ADR 1776 do
+# sisplo-erp). Veio do `codex-reserva.yml` de lá (SIS-143), que fazia o mesmo só quando a cota do
+# app acabava.
+#
+# INTERFACE. O repositório tem UM chamador, `.github/workflows/revisao.yml`, com:
+#   - `on: pull_request_target`, tipos `[opened, ready_for_review, labeled]`;
+#   - `run-name: "Revisão pela API · PR #${{ github.event.pull_request.number }}"`, exato: é por
+#     ele que o `review-existe.yml` deste repositório reconhece a revisão da PR;
+#   - um job só, que chama este arquivo `@main`, com
+#     `if:` não rascunho, autor não Dependabot e, no `labeled`, só o label `revisar`;
+#     `permissions:` `contents: read`, `actions: read`, `pull-requests: write`;
+#     `secrets: openai-api-key: ${{ secrets.OPENAI_KEY_REVISAO }}` (segredo da organização).
+# Modelo pronto no README deste repositório.
+#
+# REGRA 9 DA CASA: revisão na abertura, na saída do rascunho e sob demanda, nunca a cada push.
+# Com conversa resolvida obrigatória, revisão por push vira laço sem critério de parada (medido:
+# sete rodadas e dezoito achados numa PR só de documentação). O sob demanda é o label `revisar`:
+# só quem tem acesso de triagem ao repositório põe label, e o gesto fica registrado na PR.
+#
+# `pull_request_target` no chamador é o que deixa este arquivo tocar a chave: o GitHub executa o
+# chamador do branch PADRÃO (changelog de 07/11/2025, em vigor desde 08/12/2025), e este
+# reutilizável vem da `main` deste repositório. A PR não altera nenhum dos dois. O checkout é o
+# da BASE; o topo da PR entra só como objetos git, lidos pelo Codex como DADO, e nada da PR é
+# executado. Repositório PÚBLICO não serve de chamador: lá o GitHub bloqueia
+# `pull_request_target` por padrão desde 02/12/2026.
+#
+# Dois jobs, por privilégio: `revisar` tem a chave da OpenAI e só leitura no GitHub; `postar`
+# escreve na PR e não tem a chave. Quem lê o diff (e pode sofrer injeção) nunca segura um token
+# de escrita. Os dois no hospedado `ubuntu-24.04`, fixo: LLM com conteúdo da PR roda em VM
+# descartável, nunca no runner próprio (ADR 1758 do sisplo-erp).
+#
+# O título e o corpo da PR NÃO entram no prompt: texto de terceiro na instrução é o canal de
+# prompt injection. As regras de revisão do repositório chegam pelo `AGENTS.md` da BASE, que o
+# Codex CLI lê sozinho.
+#
+# ⚠️ Merge neste arquivo vale na hora para todo chamador (`@main`). Defeito aqui deixa a revisão
+# de todos vermelha, e o `review-existe` com ela; o conserto é reverter o commit.
+# ------------------------------------------------------------------
+on:
+  workflow_call:
+    secrets:
+      openai-api-key:
+        description: "Chave da API da OpenAI (segredo da organização OPENAI_KEY_REVISAO)."
+        required: true
+
+permissions: {}
+
+jobs:
+  revisar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      final: ${{ steps.codex.outputs.final-message }}
+    steps:
+      # Defesa em profundidade, e REPROVA em vez de pular: run com os jobs pulados termina
+      # `success`, e o `review-existe` o contaria como revisão. O chamador já filtra rascunho e
+      # Dependabot; fora de `pull_request_target` não há `github.event.pull_request` de confiança.
+      - name: Só no contrato do chamador
+        env:
+          EVENTO: ${{ github.event_name }}
+          RASCUNHO: ${{ github.event.pull_request.draft }}
+          AUTOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$EVENTO" != "pull_request_target" ] || [ "$RASCUNHO" != "false" ] || [ "$AUTOR" = "dependabot[bot]" ]; then
+            echo "::error::Revisão fora do contrato (evento '$EVENTO', rascunho '$RASCUNHO', autor '$AUTOR')."
+            echo "::error::O chamador .github/workflows/revisao.yml filtra isso no 'if:' do job; veja o README do Sisplo/.github."
+            exit 1
+          fi
+
+      - name: Baixar a base (nunca o topo da PR)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Um cabeçalho de autenticação só neste comando: nada fica gravado no `.git/config` que o
+      # Codex vai ler no passo seguinte.
+      - name: Trazer o topo da PR como dado
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" \
+            fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+          git cat-file -e "$HEAD^{commit}" || {
+            echo "::error::O commit $HEAD (topo da PR no evento) não está mais na PR."
+            echo "::error::Ponha o label 'revisar' (ou tire e ponha) para revisar o topo atual."
+            exit 1
+          }
+
+      # A codex-action instala o CLI com o Node do runner. A versão fica fixa aqui, e não na que a
+      # imagem traz; é a do `.nvmrc` do sisplo-erp em 10/12/2026 (24.24.0, release de segurança).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      # O id `codex` é lido pelo `postar` (marcador `##[end-action id=codex.run_codex;` no log).
+      - name: Codex revisa o diff
+        id: codex
+        # v1.14, fixada por SHA; liberada na lista de actions da ENTERPRISE (bump troca lá também).
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
+        with:
+          openai-api-key: ${{ secrets.openai-api-key }}
+          # 0.157.0: Apache-2.0, sem CVE no OSV.dev para @openai/codex nem
+          # @openai/codex-responses-api-proxy quando fixada (25/09/2026, sisplo-erp).
+          codex-version: "0.157.0"
+          permission-profile: ":read-only"
+          model: gpt-6.2-sol
+          effort: medium
+          # A action NÃO acrescenta `--json` sozinha. É o JSONL no log que deixa o `postar` provar
+          # que o turno concluiu.
+          codex-args: '["--json"]'
+          prompt: |
+            Revise o diff desta PR: git diff ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}
+            Se o AGENTS.md da raiz tiver a seção "Code Review Rules", aplique-a.
+            Aponte só defeitos reais (correção, segurança), com arquivo e linha. Não edite nada.
+
+  postar:
+    needs: revisar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      # O VERIFICADOR vem da `main` deste repositório, nunca do chamador.
+      - name: Baixar o verificador
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Sisplo/.github
+          ref: main
+          path: .sisplo-github
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # FALHA FECHADA: a action termina `success` mesmo quando o Codex não conclui o turno, e
+      # postar a mensagem preliminar como revisão faria o `review-existe` aprovar sem revisão. O
+      # JSONL do `--json` só existe no log do job `revisar` (stdout herdado). O log é baixado com
+      # `curl`: o `gh api` recusa a resposta por ter sequências de escape. O nome do job no run do
+      # chamador é `<job do chamador> / revisar`, daí o `endswith`.
+      - name: Conferir que o Codex concluiu o turno
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          FINAL: ${{ needs.revisar.outputs.final }}
+        run: |
+          set -euo pipefail
+          JOB="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+                   --jq '[.jobs[] | select(.name == "revisar" or (.name | endswith(" / revisar")))] | if length == 1 then .[0].id else empty end')"
+          [ -n "$JOB" ] || { echo "::error::Job 'revisar' não encontrado (ou repetido) neste run."; exit 1; }
+          # O log pode levar alguns segundos para ficar disponível depois do fim do job.
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o log.txt \
+                 "https://api.github.com/repos/$REPO/actions/jobs/$JOB/logs" \
+               && grep -q '##\[end-action id=codex.run_codex;' log.txt; then
+              break
+            fi
+            sleep 10
+          done
+          printf '%s' "$FINAL" > final.md
+          bash .sisplo-github/.github/scripts/revisao-confere.sh log.txt codex final.md
+
+      # O `--corpo` neutraliza menções e tira o caminho absoluto do workspace dos links.
+      - name: Postar a revisão na PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          EVENTO: ${{ github.event.action }}
+          ATOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$EVENTO" in
+            labeled) GATILHO="label \`revisar\`, por \`$ATOR\`" ;;
+            ready_for_review) GATILHO="saída do rascunho" ;;
+            *) GATILHO="abertura da PR" ;;
+          esac
+          {
+            echo "### Revisão pela API (\`openai/codex-action\`)"
+            echo
+            echo "Gatilho: $GATILHO. Commit \`${SHA:0:10}\`, [run]($RUN_URL)." \
+                 "Commit empurrado depois não é revisado sozinho: para revisar de novo, ponha o label \`revisar\` (ou tire e ponha)."
+            echo
+            bash .sisplo-github/.github/scripts/revisao-confere.sh --corpo final.md "$GITHUB_WORKSPACE"
+          } > corpo.md
+          gh pr comment "$PR" --repo "$REPO" --body-file corpo.md
