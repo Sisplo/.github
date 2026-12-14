@@ -58,7 +58,9 @@ Desde 10/12/2026 a revisão automática de toda PR da organização é o Codex C
   para ser exigido pelo ruleset da organização ("Require workflows to pass before merging"), como o
   `secret-scan.yml`; também aceita `workflow_call`, com o chamador em `pull_request_target`. Roda no
   hospedado `ubuntu-24.04`, nunca no runner próprio. O Dependabot é isento, e na fila de merge só
-  registra e passa.
+  registra e passa. Exigido pelo ruleset, ele só dispara na abertura, no push e na reabertura da PR:
+  no rascunho reprova, e depois da revisão da saída do rascunho ou do label `revisar` ele roda no
+  próximo push, ou ao fechar e reabrir a PR.
 
 Os scripts dos dois (`.github/scripts/revisao-existe.sh` e `revisao-confere.sh`) vêm sempre da
 `main` daqui, e o `interpolacao-autoteste.yml` exercita a versão da PR.
