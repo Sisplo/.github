@@ -1,0 +1,117 @@
+name: "Gate · A PR tem revisão?"
+
+# ------------------------------------------------------------------
+# "Esta PR tem revisão pela API?", respondido em CADA push, para poder ser obrigatório. Veio do
+# `codex-review-existe.yml` do sisplo-erp; desde 10/12/2026 a revisão é só pela API da OpenAI
+# (`revisao-api.yml` deste repositório) e o gate mora aqui, uma vez para a organização (ADR 1776
+# do sisplo-erp).
+#
+# A PROVA é um run bem-sucedido do chamador `.github/workflows/revisao.yml` do repositório, com
+# evento `pull_request_target` e `run-name` "Revisão pela API · PR #<n>". O porquê de cada campo
+# está no `revisao-existe.sh`.
+#
+# COMO É EXIGIDO. Pela regra "Require workflows to pass before merging" de um ruleset da
+# organização, como o `secret-scan.yml`: o ruleset lê ESTE arquivo da `main` deste repositório, e
+# a PR não o alcança. É por isso que o gatilho pode ser `pull_request` (que roda no repositório
+# alvo com token só de leitura, sem segredo): o arquivo não vem da PR. Check obrigatório por NOME
+# (`review-existe` na lista de status checks) qualquer workflow da própria PR satisfaz com um job
+# do mesmo nome, e não serve de gate.
+#
+# `workflow_call` fica para quem preferir exigir por repositório. Aí o chamador TEM de usar
+# `pull_request_target` (arquivo do branch padrão): com `pull_request` a PR editaria o chamador.
+#
+# Roda no hospedado `ubuntu-24.04`, FIXO, e nunca no runner próprio: lá a VM é persistente e
+# também roda código de PR, e um job anterior poderia trocar o `gh` ou o `jq` e o gate aprovar sem
+# revisão (decisão do dono de 10/12/2026).
+#
+# ⚠️ Neste repositório (público, sem chamador) ele reprova: aqui não há revisão pela API, porque o
+# GitHub bloqueia `pull_request_target` em repositório público por padrão desde 02/12/2026.
+# ------------------------------------------------------------------
+on:
+  workflow_call: {}
+  pull_request:
+    # `labeled`: o label `revisar` dispara a revisão, e o gate precisa reavaliar sem esperar push.
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+  # A fila de merge cobra o check também no commit do grupo, e só dispara workflow pelo
+  # `merge_group`. Lá ele só registra e passa: revisão é da PR, e a fila só aceita PR com os
+  # obrigatórios verdes (doc do GitHub, "Managing a merge queue").
+  merge_group:
+    types: [checks_requested]
+
+# Só o topo da PR importa: push novo cancela a conferência do anterior. Na fila nada cancela: run
+# cancelada é check vermelho, e a fila tira a PR.
+concurrency:
+  group: review-existe-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+permissions:
+  actions: read    # os runs do chamador `revisao.yml`
+  contents: read   # o checkout do classificador, deste repositório público
+
+jobs:
+  review-existe:
+    # Rascunho não é conferido: `ready_for_review` dispara quando ele sai. O Dependabot é ISENTO
+    # (não há a chave em run disparado por ele; o que protege bump é OSV, CI e a regra de lotes).
+    # Job pulado conta como aprovado no obrigatório.
+    if: >-
+      github.event_name == 'merge_group' || (
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    # 14 min de espera + folga para as chamadas de API.
+    timeout-minutes: 17
+    steps:
+      - name: Na fila de merge, só registra
+        if: github.event_name == 'merge_group'
+        env:
+          GRUPO: ${{ github.event.merge_group.head_sha }}
+        run: |
+          echo "✅ commit $GRUPO da fila de merge: toda PR dele entrou com o review-existe verde."
+
+      # O CLASSIFICADOR vem da `main` deste repositório, nunca do repositório alvo.
+      - name: Baixar o classificador
+        if: github.event_name != 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Sisplo/.github
+          ref: main
+          path: .sisplo-github
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      #   revisado — há run bem-sucedido da revisão desta PR. Verde.
+      #   ausente  — nada ainda. Espera até 14 min (a revisão leva de 1 a 5 min) e reprova.
+      #   (exit 2) — a API não respondeu, ou o repositório não tem o chamador. Vermelho.
+      - name: Conferir a revisão da PR
+        if: github.event_name != 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          LIMITE=$((SECONDS + 840))
+          while :; do
+            ESTADO="$(bash .sisplo-github/.github/scripts/revisao-existe.sh "$REPO" "$PR")"; CODIGO=$?
+            if [ "$CODIGO" -ne 0 ]; then
+              echo "::error::Não deu para ler os runs da revisão (exit $CODIGO). Sem a leitura, nada se afirma."
+              echo "::error::O repositório precisa do chamador .github/workflows/revisao.yml (README do Sisplo/.github)."
+              exit 1
+            fi
+            case "$ESTADO" in
+              revisado)
+                echo "✅ a PR #$PR tem revisão pela API."; exit 0 ;;
+              ausente)
+                if [ "$SECONDS" -ge "$LIMITE" ]; then
+                  echo "::error::Nenhuma revisão pela API concluiu nesta PR em 14 min."
+                  echo "::error::Veja o run 'Revisão pela API · PR #$PR'. Para pedir de novo, ponha o label"
+                  echo "::error::'revisar' (ou tire e ponha); este check reavalia sozinho."
+                  exit 1
+                fi
+                sleep 30 ;;
+              *)
+                echo "::error::Resposta inesperada do classificador: '$ESTADO'."
+                exit 1 ;;
+            esac
+          done
