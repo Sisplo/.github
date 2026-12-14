@@ -30,8 +30,10 @@ name: "Gate · A PR tem revisão?"
 on:
   workflow_call: {}
   pull_request:
-    # `labeled`: o label `revisar` dispara a revisão, e o gate precisa reavaliar sem esperar push.
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
+    # Exigido pelo ruleset, o gate só dispara nos tipos padrão `opened`, `synchronize` e `reopened`:
+    # o GitHub ignora o filtro de tipos (doc "Troubleshooting rules"). Na saída do rascunho e no label
+    # `revisar` ele NÃO roda de novo: depois da revisão, roda no próximo push ou ao fechar e reabrir.
+    types: [opened, reopened, synchronize]
   # A fila de merge cobra o check também no commit do grupo, e só dispara workflow pelo
   # `merge_group`. Lá ele só registra e passa: revisão é da PR, e a fila só aceita PR com os
   # obrigatórios verdes (doc do GitHub, "Managing a merge queue").
@@ -50,19 +52,46 @@ permissions:
 
 jobs:
   review-existe:
-    # Rascunho não é conferido: `ready_for_review` dispara quando ele sai. O Dependabot é ISENTO
-    # (não há a chave em run disparado por ele; o que protege bump é OSV, CI e a regra de lotes).
-    # Job pulado conta como aprovado no obrigatório.
-    if: >-
-      github.event_name == 'merge_group' || (
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.user.login != 'dependabot[bot]')
+    # NUNCA pulado: job pulado conta como aprovado no obrigatório, e o ruleset não roda o gate de
+    # novo quando a PR sai do rascunho. Com um `if:` aqui, a PR aberta como rascunho ficava com o
+    # gate verde e sem revisão. Cada caso termina num passo, com saída explícita.
     runs-on: ubuntu-24.04
     # 14 min de espera + folga para as chamadas de API.
     timeout-minutes: 17
     steps:
+      # Rascunho em dúvida (campo vazio) cai em `rascunho` e reprova: fail-closed.
+      - name: Qual caso
+        id: caso
+        env:
+          EVENTO: ${{ github.event_name }}
+          RASCUNHO: ${{ github.event.pull_request.draft }}
+          AUTOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$EVENTO" = merge_group ]; then caso=fila
+          elif [ "$AUTOR" = 'dependabot[bot]' ]; then caso=isento
+          elif [ "$RASCUNHO" != false ]; then caso=rascunho
+          else caso=conferir; fi
+          echo "caso=$caso" >> "$GITHUB_OUTPUT"
+
+      # O Dependabot é ISENTO (não há a chave em run disparado por ele; o que protege bump é OSV, CI
+      # e a regra de lotes).
+      - name: Dependabot é isento
+        if: steps.caso.outputs.caso == 'isento'
+        run: |
+          echo "✅ PR do Dependabot: isenta da revisão pela API."
+
+      - name: Rascunho reprova
+        if: steps.caso.outputs.caso == 'rascunho'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          echo "::error::A PR #$PR é rascunho: a revisão pela API roda quando ela sai do rascunho."
+          echo "::error::Depois da revisão, este gate roda no próximo push, ou feche e reabra a PR:"
+          echo "::error::o ruleset só o dispara em opened, synchronize e reopened."
+          exit 1
+
       - name: Na fila de merge, só registra
-        if: github.event_name == 'merge_group'
+        if: steps.caso.outputs.caso == 'fila'
         env:
           GRUPO: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -70,7 +99,7 @@ jobs:
 
       # O CLASSIFICADOR vem da `main` deste repositório, nunca do repositório alvo.
       - name: Baixar o classificador
-        if: github.event_name != 'merge_group'
+        if: steps.caso.outputs.caso == 'conferir'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Sisplo/.github
@@ -84,7 +113,7 @@ jobs:
       #   ausente  — nada ainda. Espera até 14 min (a revisão leva de 1 a 5 min) e reprova.
       #   (exit 2) — a API não respondeu, ou o repositório não tem o chamador. Vermelho.
       - name: Conferir a revisão da PR
-        if: github.event_name != 'merge_group'
+        if: steps.caso.outputs.caso == 'conferir'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -106,7 +135,7 @@ jobs:
                 if [ "$SECONDS" -ge "$LIMITE" ]; then
                   echo "::error::Nenhuma revisão pela API concluiu nesta PR em 14 min."
                   echo "::error::Veja o run 'Revisão pela API · PR #$PR'. Para pedir de novo, ponha o label"
-                  echo "::error::'revisar' (ou tire e ponha); este check reavalia sozinho."
+                  echo "::error::'revisar' (ou tire e ponha); depois dela, este gate roda no próximo push ou ao fechar e reabrir a PR."
                   exit 1
                 fi
                 sleep 30 ;;

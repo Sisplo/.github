@@ -37,3 +37,15 @@ jobs:
         run: bash .github/scripts/revisao-existe.sh --autoteste
       - name: autoteste do verificador do turno da revisão
         run: bash .github/scripts/revisao-confere.sh --autoteste
+      # Job pulado conta como aprovado no obrigatório, e o ruleset só dispara o gate em `opened`,
+      # `synchronize` e `reopened` (doc do GitHub, "Troubleshooting rules"). Um `if:` no job deixava a
+      # PR aberta como rascunho com o gate verde e sem revisão depois de sair do rascunho.
+      - name: o gate review-existe nunca é pulado
+        run: |
+          python3 - <<'EOF'
+          import sys, yaml
+          job = yaml.safe_load(open(".github/workflows/review-existe.yml"))["jobs"]["review-existe"]
+          if "if" in job:
+              sys.exit("::error::o job review-existe tem if: no nível do job; job pulado conta como aprovado")
+          print("o gate review-existe nunca é pulado: ok")
+          EOF
