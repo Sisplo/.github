@@ -8,7 +8,9 @@ job: o rótulo `sisplo-descartavel` das máquinas metal. O motivo completo está
 A REGRA, para todo job que PODE cair no runner próprio:
   1. as permissões do token estão declaradas (no job ou no workflow) e nenhuma é de escrita;
   2. o `runs-on` começa pelo desvio do Dependabot, pelo ator E pelo autor da PR (a PR reaberta por um mantenedor tem
-     outro `github.actor`), para a VM descartável. O desvio antigo, para o hospedado, ainda passa: os repositórios
+     outro `github.actor`), para a VM descartável: o par `self-hosted` e
+     `sisplo-descartavel`, ou o par mais `sisplo-ci`, nesta ordem, para o job pesado (os três só existem juntos no slot
+     grande das metal, e o GitHub exige todos). O desvio antigo, para o hospedado, ainda passa: os repositórios
      migram um a um.
 
 QUEM PODE CAIR: todo `runs-on` que não seja, por escrito, uma imagem hospedada do GitHub ou o par exato
@@ -33,7 +35,7 @@ HOSPEDADO = re.compile(r"(ubuntu|windows|macos)-[A-Za-z0-9.\-]+")
 DESVIO = re.compile(
     r"\$\{\{ \(github\.actor == 'dependabot\[bot\]' \|\| "
     r"github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\) && "
-    r"(?:'ubuntu-[a-z0-9.]+'|fromJSON\('\[\"self-hosted\",\"sisplo-descartavel\"\]'\)) \|\| ")
+    r"(?:'ubuntu-[a-z0-9.]+'|fromJSON\('\[\"self-hosted\",\"sisplo-descartavel\"(?:,\"sisplo-ci\")?\]'\)) \|\| ")
 DESCARTAVEL = ["self-hosted", "sisplo-descartavel"]
 DESCARTAVEL_OU_PUBLICO = ("${{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' ||"
                           " fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]') }}")
@@ -95,6 +97,7 @@ def autoteste():
         return f"on: push\n{topo}\njobs:\n  a:\n    runs-on: {runs_on}\n    {job}\n    steps: []\n"
 
     release = EXEMPLO.replace("vars.CI_RUNNER ", "vars.CI_RUNNER_RELEASE ")
+    pesado = EXEMPLO.replace("\"sisplo-descartavel\"]", "\"sisplo-descartavel\",\"sisplo-ci\"]")
     antigo = EXEMPLO.replace("fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]')", "'ubuntu-24.04'")
     cru = "${{ fromJSON(vars.CI_RUNNER || '\"ubuntu-24.04\"') }}"
     casos = [  # (nome, texto, trechos esperados nos achados, na ordem)
@@ -120,6 +123,11 @@ def autoteste():
         ("desvio só pelo ator", wf(EXEMPLO.replace(" || github.event.pull_request.user.login == 'dependabot[bot]'", "")), ["Dependabot"]),
         ("desvio para o próprio runner", wf(EXEMPLO.replace(",\"sisplo-descartavel\"", "")), ["Dependabot"]),
         ("desvio para o rótulo que também é de runner fixo", wf(EXEMPLO.replace("sisplo-descartavel", "sisplo-ci")), ["Dependabot"]),
+        ("desvio pesado, com os três rótulos", wf(pesado), []),
+        ("confiável com escrita e o desvio pesado", wf(pesado.replace("vars.CI_RUNNER ", "vars.CI_RUNNER_RELEASE "), "permissions: {packages: write}"), []),
+        ("desvio pesado com um rótulo a mais", wf(pesado.replace("\"sisplo-ci\"]", "\"sisplo-ci\",\"x\"]")), ["Dependabot"]),
+        ("desvio pesado com a ordem trocada", wf(pesado.replace("\"sisplo-descartavel\",\"sisplo-ci\"", "\"sisplo-ci\",\"sisplo-descartavel\"")), ["Dependabot"]),
+        ("os três rótulos fora do desvio, com escrita", wf("[self-hosted, sisplo-descartavel, sisplo-ci]", "permissions: write-all"), ["escrita", "Dependabot"]),
         ("descartável com outro rótulo com escrita", wf("[self-hosted, sisplo-descartavel2]", "permissions: write-all"), ["escrita", "Dependabot"]),
         ("só o rótulo descartável numa expressão", wf("${{ fromJSON(vars.X || '[\"self-hosted\",\"sisplo-descartavel\"]') }}", "permissions: write-all"), ["escrita", "Dependabot"]),
         ("rótulo direto com escrita", wf("[self-hosted, x]", "permissions: write-all"), ["escrita", "Dependabot"]),
