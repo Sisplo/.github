@@ -49,3 +49,21 @@ jobs:
               sys.exit("::error::o job review-existe tem if: no nível do job; job pulado conta como aprovado")
           print("o gate review-existe nunca é pulado: ok")
           EOF
+      # O job que carrega a chave ou decide o merge só roda em VM descartável: `sisplo-ci` também está
+      # em runner persistente, e o hospedado para com a franquia (ADR 2300 do sisplo-erp).
+      - name: a revisão e o gate pedem a VM descartável
+        run: |
+          python3 - <<'EOF'
+          import sys, yaml
+          so_descartavel = ["self-hosted", "sisplo-descartavel"]
+          # O "$" fica separado: com as chaves coladas, o GitHub leria uma expressão aqui e recusaria o arquivo.
+          no_gate = ("$" "{{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' ||"
+                     " fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]') }}")
+          esperado = {("revisao-api.yml", "revisar"): so_descartavel, ("revisao-api.yml", "postar"): so_descartavel,
+                      ("review-existe.yml", "review-existe"): no_gate}
+          for (arquivo, job), runs_on in esperado.items():
+              veio = yaml.safe_load(open(f".github/workflows/{arquivo}", encoding="utf-8"))["jobs"][job]["runs-on"]
+              if veio != runs_on:
+                  sys.exit(f"::error::{arquivo}, job {job}: runs-on {veio!r}, esperado {runs_on!r}")
+          print("a revisão e o gate pedem a VM descartável: ok")
+          EOF

@@ -31,8 +31,10 @@ name: revisão pela API da OpenAI (reusable)
 #
 # Dois jobs, por privilégio: `revisar` tem a chave da OpenAI e só leitura no GitHub; `postar`
 # escreve na PR e não tem a chave. Quem lê o diff (e pode sofrer injeção) nunca segura um token
-# de escrita. Os dois no hospedado `ubuntu-24.04`, fixo: LLM com conteúdo da PR roda em VM
-# descartável, nunca no runner próprio (ADR 1758 do sisplo-erp).
+# de escrita. Cada um numa VM NOVA das máquinas metal, apagada no fim, pelo rótulo
+# `sisplo-descartavel` (ADR 2300 do sisplo-erp): LLM com conteúdo da PR nunca roda em runner
+# persistente, e `sisplo-ci` sozinho não garante isso. Sem metal no ar a revisão espera na fila e o
+# `review-existe` reprova: não há queda para o hospedado.
 #
 # O título e o corpo da PR NÃO entram no prompt: texto de terceiro na instrução é o canal de
 # prompt injection. As regras de revisão do repositório chegam pelo `AGENTS.md` da BASE, que o
@@ -52,7 +54,7 @@ permissions: {}
 
 jobs:
   revisar:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, sisplo-descartavel]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -62,6 +64,8 @@ jobs:
       # Defesa em profundidade, e REPROVA em vez de pular: run com os jobs pulados termina
       # `success`, e o `review-existe` o contaria como revisão. O chamador já filtra rascunho e
       # Dependabot; fora de `pull_request_target` não há `github.event.pull_request` de confiança.
+      # O nome do runner pega o rótulo posto por engano num runner fixo, antes de a chave entrar no
+      # job; não protege de máquina já adulterada.
       - name: Só no contrato do chamador
         env:
           EVENTO: ${{ github.event_name }}
@@ -71,6 +75,10 @@ jobs:
           if [ "$EVENTO" != "pull_request_target" ] || [ "$RASCUNHO" != "false" ] || [ "$AUTOR" = "dependabot[bot]" ]; then
             echo "::error::Revisão fora do contrato (evento '$EVENTO', rascunho '$RASCUNHO', autor '$AUTOR')."
             echo "::error::O chamador .github/workflows/revisao.yml filtra isso no 'if:' do job; veja o README do Sisplo/.github."
+            exit 1
+          fi
+          if ! [[ "$RUNNER_NAME" =~ ^sisplo-metal-[0-9]+-s[0-9]+-[0-9]{14}$ ]]; then
+            echo "::error::O runner '$RUNNER_NAME' não é uma VM descartável das metal: tire dele o rótulo sisplo-descartavel."
             exit 1
           fi
 
@@ -99,11 +107,23 @@ jobs:
             exit 1
           }
 
+      # O que o hospedado já trazia e a VM das metal não. O `drop-sudo` da codex-action exige o
+      # `setfacl`; e ela só libera o espaço de nomes que o sandbox (bubblewrap) usa quando o runner é
+      # `github-hosted`: aqui é a mesma chave que ela muda lá. Tem de vir antes dela, que tira o `sudo`.
+      - name: Preparar a VM para o sandbox do Codex
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          [ -x /usr/bin/setfacl ] || { sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends acl; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # A codex-action instala o CLI com o Node do runner. A versão fica fixa aqui, e não na que a
       # imagem traz; é a do `.nvmrc` do sisplo-erp em 10/12/2026 (24.24.0, release de segurança).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.24.0"
+          # Nenhum cache do Actions neste job: ele tem a chave, e o cache é compartilhado.
+          package-manager-cache: false
       # O id `codex` é lido pelo `postar` (marcador `##[end-action id=codex.run_codex;` no log).
       - name: Codex revisa o diff
         id: codex
@@ -127,7 +147,7 @@ jobs:
 
   postar:
     needs: revisar
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, sisplo-descartavel]
     timeout-minutes: 5
     permissions:
       actions: read
