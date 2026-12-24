@@ -56,9 +56,10 @@ Desde 10/12/2026 a revisão automática de toda PR da organização é o Codex C
 - **`review-existe.yml`**: o gate "esta PR tem revisão?". Passa quando há um run bem-sucedido do
   `revisao.yml` acima para a PR (evento `pull_request_target`, `run-name` com o número dela). Feito
   para ser exigido pelo ruleset da organização ("Require workflows to pass before merging"), como o
-  `secret-scan.yml`; também aceita `workflow_call`, com o chamador em `pull_request_target`. Roda no
-  hospedado `ubuntu-24.04`, nunca no runner próprio. O Dependabot é isento, e na fila de merge só
-  registra e passa. Exigido pelo ruleset, ele só dispara na abertura, no push e na reabertura da PR:
+  `secret-scan.yml`; também aceita `workflow_call`, com o chamador em `pull_request_target`. Roda, como
+  a revisão, numa VM nova por job das máquinas metal (`sisplo-descartavel`), nunca em runner fixo e
+  sem queda para o hospedado: com as metal fora do ar, a PR espera. O Dependabot é isento, e na fila
+  de merge só registra e passa. Exigido pelo ruleset, ele só dispara na abertura, no push e na reabertura da PR:
   no rascunho reprova, e depois da revisão da saída do rascunho ou do label `revisar` ele roda no
   próximo push, ou ao fechar e reabrir a PR.
 

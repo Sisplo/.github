@@ -20,12 +20,14 @@ name: "Gate · A PR tem revisão?"
 # `workflow_call` fica para quem preferir exigir por repositório. Aí o chamador TEM de usar
 # `pull_request_target` (arquivo do branch padrão): com `pull_request` a PR editaria o chamador.
 #
-# Roda no hospedado `ubuntu-24.04`, FIXO, e nunca no runner próprio: lá a VM é persistente e
-# também roda código de PR, e um job anterior poderia trocar o `gh` ou o `jq` e o gate aprovar sem
-# revisão (decisão do dono de 10/12/2026).
+# Roda numa VM NOVA por job, pelo rótulo `sisplo-descartavel` das máquinas metal (ADR 2300 do
+# sisplo-erp), e nunca só com `sisplo-ci`: esse rótulo também está em runner persistente, que roda
+# código de PR, e um job anterior poderia trocar o `gh` ou o `jq` e o gate aprovar sem revisão. Sem
+# metal no ar o job espera na fila e a PR não entra: não há queda para o hospedado.
 #
 # ⚠️ Neste repositório (público, sem chamador) ele reprova: aqui não há revisão pela API, porque o
-# GitHub bloqueia `pull_request_target` em repositório público por padrão desde 02/12/2026.
+# GitHub bloqueia `pull_request_target` em repositório público por padrão desde 02/12/2026. E aqui
+# ele fica no hospedado, grátis para público: runner próprio não atende repositório público.
 # ------------------------------------------------------------------
 on:
   workflow_call: {}
@@ -55,7 +57,7 @@ jobs:
     # NUNCA pulado: job pulado conta como aprovado no obrigatório, e o ruleset não roda o gate de
     # novo quando a PR sai do rascunho. Com um `if:` aqui, a PR aberta como rascunho ficava com o
     # gate verde e sem revisão. Cada caso termina num passo, com saída explícita.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' || fromJSON('["self-hosted","sisplo-descartavel"]') }}
     # 14 min de espera + folga para as chamadas de API.
     timeout-minutes: 17
     steps:
@@ -67,6 +69,11 @@ jobs:
           RASCUNHO: ${{ github.event.pull_request.draft }}
           AUTOR: ${{ github.event.pull_request.user.login }}
         run: |
+          # Pega o rótulo posto por engano num runner fixo; não protege de máquina já adulterada.
+          if [ "$GITHUB_REPOSITORY" != Sisplo/.github ] && ! [[ "$RUNNER_NAME" =~ ^sisplo-metal-[0-9]+-s[0-9]+-[0-9]{14}$ ]]; then
+            echo "::error::O runner '$RUNNER_NAME' não é uma VM descartável das metal: tire dele o rótulo sisplo-descartavel."
+            exit 1
+          fi
           if [ "$EVENTO" = merge_group ]; then caso=fila
           elif [ "$AUTOR" = 'dependabot[bot]' ]; then caso=isento
           elif [ "$RASCUNHO" != false ]; then caso=rascunho

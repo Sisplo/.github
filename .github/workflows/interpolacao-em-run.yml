@@ -16,8 +16,8 @@ name: cerca de interpolação em run (reusable)
 # ⚠️ Chamado pelo `secret-scan.yml`, que o ruleset da organização exige em todos os repos. Job
 # novo nesse caminho vale no instante do merge, sem tag amortecendo.
 #
-# A SEGUNDA CERCA DESTE JOB, `checa-runner-proprio.py`: job que pode cair no runner próprio só lê, e o do Dependabot fica
-# no hospedado. Mora aqui porque precisa das mesmas duas coisas, a árvore da PR como alvo e o inspetor da `main` deste
+# A SEGUNDA CERCA DESTE JOB, `checa-runner-proprio.py`: job que pode cair no runner próprio só lê, e o do Dependabot vai
+# para a VM descartável (`sisplo-descartavel`). Mora aqui porque precisa das mesmas duas coisas, a árvore da PR como alvo e o inspetor da `main` deste
 # repositório; um reusável próprio repetiria os dois checkouts.
 
 on:
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   cerca:
-    runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]') && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]') && fromJSON('["self-hosted","sisplo-descartavel"]') || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       # O ALVO: a árvore do repositório chamador — em PR, o merge ref. Sem credencial
       # persistida: a cerca só lê.
