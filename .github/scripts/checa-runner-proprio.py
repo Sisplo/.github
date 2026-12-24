@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""O job que pode cair no runner próprio da organização só lê, e o do Dependabot fica no hospedado.
+"""O job que pode cair num runner próprio persistente só lê, e o do Dependabot vai para a VM descartável.
 
-POR QUE EXISTE. O runner próprio é compartilhado pelos repositórios privados da organização; token de escrita e versão
-de terceiro ainda sem revisão ficam no hospedado, que nasce e morre com o job. O motivo completo está no ADR 1762 do
-sisplo-erp.
+POR QUE EXISTE. O runner próprio é compartilhado pelos repositórios privados da organização, e o rótulo `sisplo-ci` também
+está em runner persistente. Token de escrita e versão de terceiro ainda sem revisão ficam onde a VM nasce e morre com o
+job: o rótulo `sisplo-descartavel` das máquinas metal. O motivo completo está nos ADRs 1762 e 2300 do sisplo-erp.
 
 A REGRA, para todo job que PODE cair no runner próprio:
   1. as permissões do token estão declaradas (no job ou no workflow) e nenhuma é de escrita;
   2. o `runs-on` começa pelo desvio do Dependabot, pelo ator E pelo autor da PR (a PR reaberta por um mantenedor tem
-     outro `github.actor`).
+     outro `github.actor`), para a VM descartável. O desvio antigo, para o hospedado, ainda passa: os repositórios
+     migram um a um.
 
-QUEM PODE CAIR: todo `runs-on` que não seja, por escrito, uma imagem hospedada do GitHub. Rótulo direto, variável,
-matriz e grupo contam: o que a cerca não resolve ela trata como runner próprio. A exceção é o job que só lê
+QUEM PODE CAIR: todo `runs-on` que não seja, por escrito, uma imagem hospedada do GitHub ou o par exato
+`[self-hosted, sisplo-descartavel]` (com a saída do `review-existe.yml` para este repositório público). Rótulo direto,
+variável, matriz e grupo contam: o que a cerca não resolve ela trata como runner próprio. A exceção é o job que só lê
 `vars.CI_RUNNER_RELEASE`, na forma exata da casa: ele é do sisplo-erp, e quem confere os gatilhos dele é a cerca de lá.
 
 LIMITE DECLARADO: isto barra o MERGE, não a execução. O job da própria PR já rodou quando a cerca reprova.
@@ -30,13 +32,19 @@ import yaml
 HOSPEDADO = re.compile(r"(ubuntu|windows|macos)-[A-Za-z0-9.\-]+")
 DESVIO = re.compile(
     r"\$\{\{ \(github\.actor == 'dependabot\[bot\]' \|\| "
-    r"github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\) && 'ubuntu-[a-z0-9.]+' \|\| ")
+    r"github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\) && "
+    r"(?:'ubuntu-[a-z0-9.]+'|fromJSON\('\[\"self-hosted\",\"sisplo-descartavel\"\]'\)) \|\| ")
+DESCARTAVEL = ["self-hosted", "sisplo-descartavel"]
+DESCARTAVEL_OU_PUBLICO = ("${{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' ||"
+                          " fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]') }}")
 SO_RELEASE = re.compile(DESVIO.pattern + r"""fromJSON\(vars\.CI_RUNNER_RELEASE \|\| '"ubuntu-[a-z0-9.]+"'\) \}\}""")
 EXEMPLO = ("${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]')"
-           " && 'ubuntu-24.04' || fromJSON(vars.CI_RUNNER || '\"ubuntu-24.04\"') }}")
+           " && fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]') || fromJSON(vars.CI_RUNNER || '\"ubuntu-24.04\"') }}")
 
 
 def pode_cair_no_proprio(runs_on):
+    if runs_on == DESCARTAVEL or runs_on == DESCARTAVEL_OU_PUBLICO:
+        return False
     rotulos = runs_on if isinstance(runs_on, list) else [runs_on]
     if rotulos and all(isinstance(r, str) and HOSPEDADO.fullmatch(r) for r in rotulos):
         return False
@@ -62,7 +70,7 @@ def analisa(texto, nome):
             achados.append(f"{nome}: job `{job}` pode cair no runner próprio e não declara `permissions:` (nem ele nem o workflow)")
         elif not (perm == "read-all" or isinstance(perm, dict) and set(perm.values()) <= {"read", "none"}):
             achados.append(f"{nome}: job `{job}` pode cair no runner próprio com token de escrita ({perm}); quem escreve roda"
-                           " no hospedado (`ubuntu-24.04` fixo)")
+                           " na VM descartável (`runs-on: [self-hosted, sisplo-descartavel]`)")
         if not (isinstance(corpo["runs-on"], str) and DESVIO.match(corpo["runs-on"])):
             achados.append(f"{nome}: job `{job}` pode cair no runner próprio sem desviar o Dependabot; use `runs-on: {EXEMPLO}`")
     return achados, vistos
@@ -87,6 +95,7 @@ def autoteste():
         return f"on: push\n{topo}\njobs:\n  a:\n    runs-on: {runs_on}\n    {job}\n    steps: []\n"
 
     release = EXEMPLO.replace("vars.CI_RUNNER ", "vars.CI_RUNNER_RELEASE ")
+    antigo = EXEMPLO.replace("fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]')", "'ubuntu-24.04'")
     cru = "${{ fromJSON(vars.CI_RUNNER || '\"ubuntu-24.04\"') }}"
     casos = [  # (nome, texto, trechos esperados nos achados, na ordem)
         ("só leitura com o desvio", wf(), []),
@@ -96,6 +105,10 @@ def autoteste():
         ("o job estreita a escrita do workflow", wf(topo="permissions: write-all", job="permissions: {contents: read}"), []),
         ("hospedado com escrita", wf("ubuntu-24.04", "permissions: write-all"), []),
         ("hospedado em lista", wf("[ubuntu-latest]", ""), []),
+        ("descartável com escrita", wf("[self-hosted, sisplo-descartavel]", "permissions: write-all"), []),
+        ("o gate, hospedado só no repositório público", wf(DESCARTAVEL_OU_PUBLICO, "permissions: write-all"), []),
+        ("o desvio antigo, para o hospedado", wf(antigo), []),
+        ("confiável com escrita e o desvio antigo", wf(antigo.replace("vars.CI_RUNNER ", "vars.CI_RUNNER_RELEASE "), "permissions: {packages: write}"), []),
         ("confiável com escrita", wf(release, "permissions: {packages: write}"), []),
         ("reusável chamado", "jobs:\n  a:\n    uses: x/y/.github/workflows/z.yml@v1\n", []),
         ("sem permissões", wf(topo=""), ["não declara"]),
@@ -105,7 +118,10 @@ def autoteste():
         ("write-all", wf(topo="permissions: write-all"), ["escrita"]),
         ("sem o desvio", wf(cru), ["Dependabot"]),
         ("desvio só pelo ator", wf(EXEMPLO.replace(" || github.event.pull_request.user.login == 'dependabot[bot]'", "")), ["Dependabot"]),
-        ("desvio para o próprio runner", wf(EXEMPLO.replace("&& 'ubuntu-24.04'", "&& 'self-hosted'")), ["Dependabot"]),
+        ("desvio para o próprio runner", wf(EXEMPLO.replace(",\"sisplo-descartavel\"", "")), ["Dependabot"]),
+        ("desvio para o rótulo que também é de runner fixo", wf(EXEMPLO.replace("sisplo-descartavel", "sisplo-ci")), ["Dependabot"]),
+        ("descartável com outro rótulo com escrita", wf("[self-hosted, sisplo-descartavel2]", "permissions: write-all"), ["escrita", "Dependabot"]),
+        ("só o rótulo descartável numa expressão", wf("${{ fromJSON(vars.X || '[\"self-hosted\",\"sisplo-descartavel\"]') }}", "permissions: write-all"), ["escrita", "Dependabot"]),
         ("rótulo direto com escrita", wf("[self-hosted, x]", "permissions: write-all"), ["escrita", "Dependabot"]),
         ("rótulo solto", wf("meu-rotulo"), ["Dependabot"]),
         ("grupo", wf("{group: Default}"), ["Dependabot"]),
