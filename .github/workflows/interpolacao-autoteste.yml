@@ -56,7 +56,8 @@ jobs:
           python3 - <<'EOF'
           import sys, yaml
           so_descartavel = ["self-hosted", "sisplo-descartavel"]
-          no_gate = ("${{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' ||"
+          # O "$" fica separado: com as chaves coladas, o GitHub leria uma expressão aqui e recusaria o arquivo.
+          no_gate = ("$" "{{ github.repository == 'Sisplo/.github' && 'ubuntu-24.04' ||"
                      " fromJSON('[\"self-hosted\",\"sisplo-descartavel\"]') }}")
           esperado = {("revisao-api.yml", "revisar"): so_descartavel, ("revisao-api.yml", "postar"): so_descartavel,
                       ("review-existe.yml", "review-existe"): no_gate}
